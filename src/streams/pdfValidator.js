@@ -16,7 +16,7 @@ const pdfValidator = () => {
 
                 if(prefix.length >= 4) {
 
-                    const signature = prefix.subarray(0, 4).toString()
+                    const signature = prefix.subarray(0, 4).toString("ascii")
 
                     if(signature !== "%PDF"){
 

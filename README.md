@@ -6,13 +6,14 @@ The project is designed around backend engineering concepts that become importan
 
 ## Features
 
-- User authentication with JWT
+- User registration and authentication with JWT
+- Password hashing using bcrypt
 - Project creation and ownership
 - Project-based document uploads
 - Multipart file handling with Busboy
 - Stream-based file processing
 - PDF validation
-- Upload size limiting
+- Upload size limiting (10 MB)
 - Backpressure-aware streaming
 - Unique file naming using UUIDs
 - Document ownership through `userId`
@@ -30,9 +31,9 @@ The project is designed around backend engineering concepts that become importan
 - Mongoose
 - Busboy
 - JavaScript
-- JWT
-- UUID
+- JSON Web Tokens (JWT)
 - bcrypt
+- UUID
 
 ## Architecture
 
@@ -51,37 +52,56 @@ src/
 └── validators/
 ```
 
-The upload flow currently follows this general path:
+### Upload Lifecycle
+
+The upload lifecycle begins with authentication and project ownership verification. A document record is then created in MongoDB with an initial `UPLOADING` status.
+
+The file is subsequently received and processed through a stream pipeline before being finalized in local storage and MongoDB.
 
 ```text
 Client
-   │
-   ▼
+   |
+   v
 Express Route
-   │
-   ▼
+   |
+   v
 Authentication
-   │
-   ▼
+   |
+   v
 Upload Controller
-   │
-   ▼
+   |
+   v
+Project Ownership Check
+   |
+   v
+Create Document Record
+   |
+   v
 Busboy
-   │
-   ▼
+   |
+   v
 Readable File Stream
-   │
-   ▼
+   |
+   v
 PDF Validator
-   │
-   ▼
+   |
+   v
 Size Limiter
-   │
-   ▼
-File Storage
-   │
-   ▼
-MongoDB Document Record
+   |
+   v
+Upload Heartbeat
+   |
+   v
+Temporary File Storage
+   |
+   v
+Finalize File
+   |
+   v
+Update MongoDB Document
+   |
+   v
+UPLOADED
 ```
 
 ## Upload Processing
@@ -100,6 +120,106 @@ The upload pipeline also handles failure scenarios such as:
 - Partially written files
 - Database failures after successful file storage
 
+Temporary file storage is used during uploads. Once validation and streaming complete successfully, the temporary file is renamed to its final location.
+
+## Authentication and Authorization
+
+Authentication is implemented using JWT.
+
+- Users can register and log in.
+- Passwords are hashed using bcrypt.
+- Email addresses are normalized before registration and login.
+- Successful login returns a JWT with a one-hour expiration.
+- Protected routes require a valid Bearer token.
+- Project and document access is restricted by ownership.
+
+## API Endpoints
+
+All endpoints are versioned under:
+
+```text
+/api/v1
+```
+
+| Method | Endpoint                                | Description                    | Authentication |
+| ------ | --------------------------------------- | ------------------------------ | -------------- |
+| POST   | `/api/v1/auth/register`                 | Register a new user            | No             |
+| POST   | `/api/v1/auth/login`                    | Authenticate a user            | No             |
+| POST   | `/api/v1/projects`                      | Create a project               | Yes            |
+| GET    | `/api/v1/projects`                      | Retrieve the user's projects   | Yes            |
+| POST   | `/api/v1/projects/:projectId/documents` | Upload a document to a project | Yes            |
+
+### Authentication
+
+Protected endpoints require the following header:
+
+```http
+Authorization: Bearer YOUR_JWT_TOKEN
+```
+
+### User Registration
+
+```http
+POST /api/v1/auth/register
+Content-Type: application/json
+```
+
+Example request:
+
+```json
+{
+  "name": "John Doe",
+  "email": "john@example.com",
+  "password": "your_password"
+}
+```
+
+### User Login
+
+```http
+POST /api/v1/auth/login
+Content-Type: application/json
+```
+
+Example request:
+
+```json
+{
+  "email": "john@example.com",
+  "password": "your_password"
+}
+```
+
+A successful login returns a JWT token.
+
+### Project Creation
+
+```http
+POST /api/v1/projects
+Authorization: Bearer YOUR_JWT_TOKEN
+Content-Type: application/json
+```
+
+Example request:
+
+```json
+{
+  "name": "My Documents"
+}
+```
+
+### Document Upload
+
+```http
+POST /api/v1/projects/:projectId/documents
+Authorization: Bearer YOUR_JWT_TOKEN
+Content-Type: multipart/form-data
+```
+
+The request accepts one PDF file and an optional document name field.
+
+The project ID is validated, and the authenticated user must own the project before an upload can proceed.
+
 ## Current Storage
 
 For the current development implementation, uploaded files are stored on the local filesystem.
@@ -113,7 +233,8 @@ For a production deployment, persistent object storage will be introduced so upl
 ### 1. Clone the repository
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/Steve-bankz/large-scale-document-processing-api.git
+
 cd large-scale-document-processing-api
 ```
 
@@ -145,22 +266,6 @@ node server.js
 
 The API will run on the configured port.
 
-## API Structure
-
-The API is versioned under:
-
-```text
-/api/v1
-```
-
-Main resource groups include:
-
-```text
-/api/v1/auth
-/api/v1/projects
-/api/v1/documents
-```
-
 ## Engineering Focus
 
 This project is being developed as a backend engineering portfolio project with particular attention to:
@@ -186,6 +291,7 @@ Planned improvements include:
 - Orphan-file detection and cleanup
 - Job queues and workers
 - Document processing status management
+- Zod integration for request validation
 - Improved observability and logging
 - Production deployment
 - Automated testing

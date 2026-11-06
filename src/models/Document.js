@@ -3,12 +3,16 @@ const mongoose = require("mongoose")
 const documentSchema = new mongoose.Schema({
     name: {
         type: String,
-        required: true
     },
 
-    filepath: {
+    tempFilePath: {
         type: String,
-        required: true
+        default: null
+    },
+
+    finalFilePath: {
+        type: String,
+        default: null
     },
 
     projectId: {
@@ -32,12 +36,18 @@ const documentSchema = new mongoose.Schema({
             "COMPLETED",
             "FAILED"
         ],
-        default: "UPLOADING"
+        default: "UPLOADING",
+        required: true
+    },
+
+    uploadHeartbeat: {
+        type: Date,
+        default: Date.now
     }
 },
 
 {
-    timestampms: true
+    timestamps: true
 }
 
 )

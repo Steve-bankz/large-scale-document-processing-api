@@ -1,13 +1,15 @@
 const Busboy = require("busboy")
 const path = require("path")
-const fs = require('fs')
 const { pipeline } = require('stream/promises')
 const createPdfValidator = require('../streams/pdfValidator')
 const createSizeLimiter = require('../streams/sizeLimiter')
 const storage = require('../storage/fileStorage')
 const fileValidator = require('../validators/fileValidator')
+const Document = require("../models/Document")
+const createUploadHeartbeat = require("../streams/uploadHeartbeat")
 
-const handleUpload = async (req) => {
+const handleUpload = async (req, document_id) => {
+    let fileStorage
     let filepath
     let documentName;
     let multipleFiles = false
@@ -15,31 +17,71 @@ const handleUpload = async (req) => {
     let busboyFinished = false
     let fileWritten = false
     let settled = false
-    let pipelineRunning = false
+    let uploadProcessing = false
     let abortProcessing = false
     let originalError
     const uploadController = new AbortController()
+    let finalizationStarted = false
+    let settleReject;
+    let settleResolve;
+    let failureHandlingPromise
 
-    const settleReject = (error)=>{
-        if(settled) return
+    const cleanFile = async () => {
+        if (!fileStorage) return
 
-        settled = true
-
-        reject(error)
+        try {
+            await fileStorage.cleanup()
+        } catch (err) {
+            console.error("File Storage Cleanup Failed:", err)
+        }
     }
 
-    const settleResolve = (result)=>{
-        if(settled) return
+    
+    const completeUploadFailure = (error) => {
+        if (failureHandlingPromise) {
+            return failureHandlingPromise
+        }
 
-        settled = true
+        if (settled || finalizationStarted) {
+            return Promise.resolve()
+        }
 
-        resolve(result)
+        originalError = originalError || error
+
+        failureHandlingPromise = (async () => {
+            await cleanFile()
+
+            try {
+                await Document.findOneAndUpdate(
+                    {
+                        _id: document_id,
+                        status: "UPLOADING"
+                    },
+                    {
+                        $set: {
+                            status: "FAILED"
+                        }
+                    },
+                    {
+                        runValidators: true
+                    }
+                )
+            } catch (dbErr) {
+                console.error(
+                    "Failed to mark document as FAILED:",
+                    dbErr
+                )
+            }
+
+            settleReject(originalError)
+        })()
+
+        return failureHandlingPromise
     }
+
 
     const abortUpload = async ()=>{
-        if(settled) return
-
-        if(abortProcessing) return
+        if(settled || finalizationStarted || abortProcessing) return
 
         abortProcessing = true
 
@@ -48,13 +90,12 @@ const handleUpload = async (req) => {
 
         originalError = originalError || clientAbortErr
 
-        if(pipelineRunning){
+        if(uploadProcessing){
             abortUploadController()
             return
         }
 
-        await cleanupFile()
-        settleReject(originalError)
+        await completeUploadFailure(originalError)
     }
 
     const abortUploadController = () =>{
@@ -63,23 +104,98 @@ const handleUpload = async (req) => {
         }
     } 
 
-    const cleanupFile = async ()=>{
-        if(!filepath) return
-
-        try{
-            await fs.promises.unlink(filepath)
-        }catch(cleanupErr){
-            console.log(`Failed to delete filepath: ${cleanupErr.message}`)
-        }
-    }
-
     const pdfValidator = createPdfValidator()
     
     const sizeLimiter = createSizeLimiter()
 
+    const heartbeatTransform = createUploadHeartbeat(document_id, uploadController.signal)
+
     const busboy = Busboy({headers: req.headers})
 
     return new Promise ((resolve, reject)=>{
+        settleReject = (error)=>{
+            if(settled) return
+
+            settled = true
+
+            reject(error)
+        }
+
+        settleResolve = (result)=>{
+            if(settled) return
+
+            settled = true
+
+            resolve(result)
+        }
+
+        const finalizeUpload = async () => {
+            let fileFinalized = false
+            try{
+                if(settled || abortProcessing || originalError) return
+
+                
+                await fileStorage.renameFile()
+                fileFinalized = true
+
+                filepath = fileStorage.finalFilePath
+
+                const document = await Document.findOneAndUpdate(
+                    {
+                        _id: document_id,
+                        status: "UPLOADING"
+                    },
+                    {
+                        $set: {
+                            name: documentName || path.basename(filepath),
+                            tempFilePath: null,
+                            finalFilePath: filepath,
+                            status: "UPLOADED"
+                        }
+                    },
+                    {
+                        returnDocument: "after",
+                        runValidators: true
+                    }
+                )
+
+                if(!document){
+                    const err = new Error("File finalized, but document status could not be updated")
+
+                    err.statusCode = 409
+                    throw err
+                }
+
+                settleResolve({ document })
+            }catch(err){
+                console.error("Upload finalization failed:", err)
+
+                if (!fileFinalized) {
+                    await cleanFile()
+                    try{
+                        await Document.findOneAndUpdate(
+                            {
+                                _id: document_id,
+                                status: "UPLOADING"
+                            },
+                            {
+                                $set: {
+                                    status: "FAILED"
+                                }
+                            },
+                            {
+                                runValidators: true
+                            }
+                        )
+                    }catch(dbErr){
+                        console.error("Failed to mark Document as FAILED:", dbErr)
+                    }
+                }
+
+                settleReject(err)
+            }
+        }
+
 
         const checkUploadComplete = ()=>{
             if(!busboyFinished) {
@@ -90,7 +206,7 @@ const handleUpload = async (req) => {
 
                 const err = new Error("No file found")
                 err.statusCode = 400
-                settleReject(err)
+                void completeUploadFailure(err)
                 return  
                 
             }
@@ -99,13 +215,16 @@ const handleUpload = async (req) => {
                 return
             }
 
-            const result = {
-                documentName,
-                multipleFiles,
-                filepath,
+            if(multipleFiles){
+                void completeUploadFailure( originalError || new Error("One File per Request"))
+                return
             }
 
-            settleResolve(result)
+            if (finalizationStarted || settled || failureHandlingPromise) return
+
+            finalizationStarted = true
+
+            void finalizeUpload()
         }
 
         busboy.on('field', (fieldname, value) => {
@@ -131,13 +250,12 @@ const handleUpload = async (req) => {
                 originalError = new Error("One file per request") 
                 originalError.statusCode = 400
 
-                if(pipelineRunning){
+                if(uploadProcessing){
                     abortUpload()
                     return
                 }
 
-                await cleanupFile()
-                settleReject(originalError)
+                await completeUploadFailure(originalError)
                 return
                 
             }
@@ -149,48 +267,90 @@ const handleUpload = async (req) => {
             const validationError = fileValidator(info, extension)
 
             if(validationError){
+                originalError = originalError || validationError
+
                 file.resume()
-                settleReject(validationError)
+
+                await completeUploadFailure(originalError)
                 return
             }
-
-            const { filepath: newFilepath, writeStream } = storage(extension)
-
-            filepath = newFilepath
+            
 
             ;(async ()=>{
                 try{
+                    fileStorage = await storage(extension)
+
+                    if(abortProcessing || settled){
+                        await cleanFile()
+                        return
+                    }
+
+                    const updatedDocument = await Document.findOneAndUpdate(
+                        {
+                            _id: document_id,
+                            status: "UPLOADING"
+                        },
+                        {
+                            $set: {
+                                tempFilePath: fileStorage.tempFilePath,
+                                finalFilePath: fileStorage.finalFilePath
+                            }
+                        },
+                        {
+                            returnDocument: "after",
+                            runValidators: true
+                        }
+                    )
+
+                    if(abortProcessing || settled){
+                    await cleanFile()
+                    return
+                    }
+
+                    if(!updatedDocument){
+                        const err = new Error(
+                            "Document not found or upload is no longer active"
+                        )
+                        err.statusCode = 409
+                        throw err
+                    }
+
                     console.log("🔥 PIPELINE STARTING")
 
-                    pipelineRunning = true
+                    uploadProcessing = true
 
                     await pipeline(
                         file,
                         pdfValidator,
-                        sizeLimiter, 
-                        writeStream, {
+                        sizeLimiter,
+                        heartbeatTransform, 
+                        fileStorage.createWriteStream(), 
+                        {
                         signal: uploadController.signal
-                    })
+                        }
+                    )
 
-                    if(settled) return
+                    if (settled) {
+                        return
+                    }
 
-                    if(originalError){
-                        await cleanupFile()
-                        settleReject(originalError)
+                    if (abortProcessing || originalError) {
+                        await completeUploadFailure(
+                            originalError || new Error("Upload cancelled")
+                        )
                         return
                     }
 
                     fileWritten = true
-
                     checkUploadComplete()
                 
                 }catch(err){
                     const theError = originalError || err
-                    console.log(theError)
-                    await cleanupFile()
-                    settleReject(theError)
+                    console.error("Upload pipeline failed:", theError)
+
+                    await completeUploadFailure(theError)
                 }finally{
-                    pipelineRunning = false
+                    uploadProcessing = false
                 }   
             })()
         })
@@ -202,15 +362,14 @@ const handleUpload = async (req) => {
         })
 
         busboy.on('error', async (err)=>{
-            originalError = err
+            originalError = originalError || err
 
-            if(pipelineRunning){
+            if(uploadProcessing){
                 abortUpload()
                 return 
             }
 
-            await cleanupFile()
-            settleReject(originalError)
+            await completeUploadFailure(originalError)
         })
 
         req.on('aborted', abortUpload)
