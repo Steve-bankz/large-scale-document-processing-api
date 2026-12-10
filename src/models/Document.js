@@ -1,5 +1,16 @@
 const mongoose = require("mongoose")
 
+const pdfMetadataSchema = new mongoose.Schema({
+    pageCount: Number,
+    title: String,
+    author: String,
+    subject: String,
+    creator: String,
+    producer: String,
+    creationDate: Date,
+    modificationDate: Date
+}, ({_id: false}))
+
 const documentSchema = new mongoose.Schema({
     name: {
         type: String,
@@ -25,6 +36,11 @@ const documentSchema = new mongoose.Schema({
         type: mongoose.Schema.Types.ObjectId,
         ref: 'User',
         required: true
+    },
+
+    pdfMetadata: {
+        type: pdfMetadataSchema,
+        default: null
     },
 
     status: {

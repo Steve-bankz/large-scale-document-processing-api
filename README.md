@@ -141,13 +141,16 @@ All endpoints are versioned under:
 /api/v1
 ```
 
-| Method | Endpoint                                | Description                    | Authentication |
-| ------ | --------------------------------------- | ------------------------------ | -------------- |
-| POST   | `/api/v1/auth/register`                 | Register a new user            | No             |
-| POST   | `/api/v1/auth/login`                    | Authenticate a user            | No             |
-| POST   | `/api/v1/projects`                      | Create a project               | Yes            |
-| GET    | `/api/v1/projects`                      | Retrieve the user's projects   | Yes            |
-| POST   | `/api/v1/projects/:projectId/documents` | Upload a document to a project | Yes            |
+| Method | Endpoint                                            | Description                    | Authentication |
+| ------ | --------------------------------------------------- | ------------------------------ | -------------- |
+| POST   | `/api/v1/auth/register`                             | Register a new user            | No             |
+| POST   | `/api/v1/auth/login`                                | Authenticate a user            | No             |
+| POST   | `/api/v1/projects`                                  | Create a project               | Yes            |
+| GET    | `/api/v1/projects`                                  | Retrieve the user's projects   | Yes            |
+| GET    | `/api/v1/projects/:projectId`                       | Retrieve the user's project    | Yes            |
+| POST   | `/api/v1/projects/:projectId/documents`             | Upload a document to a project | Yes            |
+| GET    | `/api/v1/projects/:projectId/documents`             | Create a project               | Yes            |
+| GET    | `/api/v1/projects/:projectId/documents/:documentId` | Retrieve the user's projects   | Yes            |
 
 ### Authentication
 

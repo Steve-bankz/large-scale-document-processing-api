@@ -1,4 +1,5 @@
 const Project = require("../models/Project")
+const mongoose = require("mongoose")
 
 const createProject = async (req, res) => {
     try{
@@ -24,4 +25,57 @@ const createProject = async (req, res) => {
 
 }
 
-module.exports = { createProject }
+const getProjects = async ( req, res ) => {
+    try{
+        const projects = await Project.find({
+            userId: req.user.userId
+        })
+
+        return res.status(200).json({
+            projects
+        })
+    }catch(error){
+        console.error("Failed to retrieve Projects:", error)
+
+        return res.status(500).json({
+            message: "Internal Server Error"
+        })
+    }
+}
+
+const getProject = async (req, res) => {
+    const projectId = req.params.projectId
+
+    try{
+        const validProId = mongoose.Types.ObjectId.isValid(projectId)
+
+        if(!validProId){
+            return res.status(400).json({
+                message: "Project Id is invalid"
+            })
+        }
+
+        const project = await Project.findOne({
+            _id: projectId,
+            userId: req.user.userId
+        })
+
+        if(!project){
+            return res.status(404).json({
+                message: "Project not Found"
+            })
+        }
+
+        return res.status(200).json({
+            project
+        })
+    }catch(error){
+        console.error("Failed to retrieve Project:", error)
+
+        return res.status(500).json({
+            message: "Internal Server Error"
+        })
+    }
+}
+
+module.exports = { createProject, getProjects, getProject  }
